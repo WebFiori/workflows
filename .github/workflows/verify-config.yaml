@@ -1,0 +1,189 @@
+name: Verify Configuration
+
+# Checks that the secrets and variables a workflow needs exist, without ever
+# printing a value. A missing required one fails the job. A missing optional one
+# adds a warning. The caller must pass its secrets with `secrets: inherit`: this
+# workflow looks names up dynamically, so it cannot declare them.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        default: ''
+        description: >-
+          Name of the environment to read from. Its secrets and variables are
+          looked up together with those of the repository and the organization.
+          Leave empty to use no environment. Note that the protection rules of the
+          environment apply, so a required reviewer must approve the job.
+      required-secrets:
+        type: string
+        default: ''
+        description: Secret names that must exist, separated by commas or new lines.
+      optional-secrets:
+        type: string
+        default: ''
+        description: Secret names that should exist. A missing one is a warning.
+      required-vars:
+        type: string
+        default: ''
+        description: Variable names that must exist, separated by commas or new lines.
+      optional-vars:
+        type: string
+        default: ''
+        description: Variable names that should exist. A missing one is a warning.
+    outputs:
+      ok:
+        description: 'true when no required secret or variable is missing'
+        value: ${{ jobs.verify.outputs.ok }}
+      missing-required:
+        description: 'Comma-separated missing required names, as secrets.NAME or vars.NAME'
+        value: ${{ jobs.verify.outputs.missing-required }}
+      missing-optional:
+        description: 'Comma-separated missing optional names, as secrets.NAME or vars.NAME'
+        value: ${{ jobs.verify.outputs.missing-optional }}
+
+jobs:
+  verify:
+    name: Verify configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    environment: ${{ inputs.environment }}
+    outputs:
+      ok: ${{ steps.check.outputs.ok }}
+      missing-required: ${{ steps.check.outputs.missing-required }}
+      missing-optional: ${{ steps.check.outputs.missing-optional }}
+    steps:
+      - name: Check secrets and variables
+        id: check
+        env:
+          # Only the names of the non-empty entries are read from these, with jq.
+          # The values are never printed.
+          ALL_SECRETS: ${{ toJSON(secrets) }}
+          ALL_VARS: ${{ toJSON(vars) }}
+          REQUIRED_SECRETS: ${{ inputs.required-secrets }}
+          OPTIONAL_SECRETS: ${{ inputs.optional-secrets }}
+          REQUIRED_VARS: ${{ inputs.required-vars }}
+          OPTIONAL_VARS: ${{ inputs.optional-vars }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork == true }}
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          # Names of the entries that have a value, in upper case: secret and
+          # variable names are case-insensitive.
+          present() {
+            jq -r 'to_entries[] | select((.value // "" | tostring | length) > 0) | .key | ascii_upcase' <<<"$1"
+          }
+          SECRET_NAMES=$(present "$ALL_SECRETS")
+          VAR_NAMES=$(present "$ALL_VARS")
+
+          split() {
+            # The final newline matters: without it, `read` skips the last name.
+            printf '%s\n' "$1" | tr -s ',[:space:]' '\n' | sed '/^$/d'
+          }
+
+          missing_required=()
+          missing_optional=()
+          invalid=0
+          secrets_seen_by_the_job=$(grep -vxF 'GITHUB_TOKEN' <<<"$SECRET_NAMES" | grep -c . || true)
+
+          # check KIND LEVEL LIST: KIND is secrets or vars, LEVEL is required or optional.
+          check() {
+            local kind=$1 level=$2 list=$3 name upper names
+            [ "$kind" = secrets ] && names=$SECRET_NAMES || names=$VAR_NAMES
+            local label=${kind%s}
+            [ "$kind" = vars ] && label=variable
+
+            while IFS= read -r name; do
+              [ -z "$name" ] && continue
+
+              if ! [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+                echo "::error title=Invalid name::'$name' is not a valid $label name"
+                invalid=1
+                continue
+              fi
+
+              upper=${name^^}
+
+              # A name in both lists of the same kind counts as required.
+              if [ "$level" = optional ]; then
+                if split "$([ "$kind" = secrets ] && echo "$REQUIRED_SECRETS" || echo "$REQUIRED_VARS")" | grep -qixF "$name"; then
+                  continue
+                fi
+              fi
+
+              if grep -qxF "$upper" <<<"$names"; then
+                echo "present|$kind|$name|$level" >> "$RUNNER_TEMP/verify-rows"
+                continue
+              fi
+
+              echo "missing|$kind|$name|$level" >> "$RUNNER_TEMP/verify-rows"
+
+              if [ "$level" = required ]; then
+                echo "::error title=Missing required $label::$name is not set"
+                missing_required+=("$kind.$name")
+              else
+                echo "::warning title=Missing optional $label::$name is not set"
+                missing_optional+=("$kind.$name")
+              fi
+            done < <(split "$list")
+          }
+
+          : > "$RUNNER_TEMP/verify-rows"
+          check secrets required "$REQUIRED_SECRETS"
+          check secrets optional "$OPTIONAL_SECRETS"
+          check vars required "$REQUIRED_VARS"
+          check vars optional "$OPTIONAL_VARS"
+
+          join() {
+            local IFS=,
+            echo "$*"
+          }
+
+          ok=true
+          if [ "${#missing_required[@]}" -gt 0 ] || [ "$invalid" -ne 0 ]; then
+            ok=false
+          fi
+
+          {
+            echo "ok=$ok"
+            echo "missing-required=$(join "${missing_required[@]+"${missing_required[@]}"}")"
+            echo "missing-optional=$(join "${missing_optional[@]+"${missing_optional[@]}"}")"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Configuration check"
+            [ -n "$ENVIRONMENT" ] && echo "Environment: \`$ENVIRONMENT\`"
+            echo
+            echo "| Kind | Name | Level | Status |"
+            echo "|------|------|-------|--------|"
+            while IFS='|' read -r status kind name level; do
+              [ -z "$status" ] && continue
+              icon='✅ set'
+              if [ "$status" = missing ]; then
+                [ "$level" = required ] && icon='❌ missing' || icon='⚠️ missing'
+              fi
+              echo "| ${kind%s} | \`$name\` | $level | $icon |"
+            done < "$RUNNER_TEMP/verify-rows"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$ok" = false ]; then
+            if [ "${#missing_required[@]}" -gt 0 ]; then
+              echo "Missing required: $(join "${missing_required[@]}")"
+            fi
+
+            case " ${missing_required[*]-} ${missing_optional[*]-} " in
+              *" secrets."*)
+                if [ "$secrets_seen_by_the_job" -eq 0 ]; then
+                  echo "::notice title=No secret reached this job::The calling workflow must pass its secrets with 'secrets: inherit' (or by name), and a pull request from a fork gets no secrets."
+                elif [ "$IS_FORK" = true ]; then
+                  echo "::notice title=Pull request from a fork::Secrets are not available to pull requests from forks."
+                fi
+                ;;
+            esac
+
+            exit 1
+          fi

@@ -19,6 +19,7 @@ jobs:
 | `coverage-codecov.yaml` | Downloads the `code-coverage` artifact and uploads it to Codecov, flagged with the PHP version. | `php-version`, `coverage-file` (both required) | `CODECOV_TOKEN` |
 | `quality-sonarcloud.yaml` | Runs a SonarCloud scan. The repository needs a `sonar-project.properties`. | None | `SONAR_TOKEN` |
 | `release-php.yaml` | Runs Release Please for a PHP repository: opens and updates the release pull request, and publishes the release when it is merged. | `branch` (required), `config` (default `release-please-config.json`) | None. Uses `GITHUB_TOKEN` with `contents` and `pull-requests` write |
+| `verify-config.yaml` | Checks that secrets and variables exist, with an optional environment. See [Verifying secrets and variables](#verifying-secrets-and-variables). | `environment`, `required-secrets`, `optional-secrets`, `required-vars`, `optional-vars` (all default to empty) | The caller passes `secrets: inherit` |
 | `setup-mysql.yaml`, `setup-sql-server.yaml` | Start a database service (MySQL 8.0, SQL Server 2019) and install its client tools, in a job of their own. The service is not available to the other jobs of the caller, so tests use the `enable-*` inputs of `test-php.yaml` instead. | None | `MYSQL_ROOT_PASSWORD` (MySQL) and `SA_SQL_SERVER_PASSWORD` (SQL Server), through `secrets: inherit` |
 
 A typical pipeline calls `test-php.yaml`, then `coverage-codecov.yaml` and `quality-sonarcloud.yaml` with `needs: test`, and `release-php.yaml` on the main branch:
@@ -54,6 +55,46 @@ jobs:
 ```
 
 Only one PHP version of a repository should call `quality-sonarcloud.yaml` and `release-php.yaml`, or they run once per version.
+
+## Verifying secrets and variables
+
+`verify-config.yaml` fails early, with a clear message, when a workflow is missing something it needs, instead of failing later in an obscure step.
+
+```yaml
+jobs:
+  verify:
+    uses: WebFiori/workflows/.github/workflows/verify-config.yaml@v1.2.8
+    secrets: inherit
+    with:
+      environment: production        # optional
+      required-secrets: |
+        CODECOV_TOKEN
+        SONAR_TOKEN
+      optional-secrets: SLACK_WEBHOOK
+      required-vars: REGION
+      optional-vars: LOG_LEVEL
+
+  deploy:
+    needs: verify
+    # ...
+```
+
+- Names are separated by commas or new lines. Each of the four inputs can be empty.
+- A missing **required** name fails the job and lists every missing name. A missing **optional** name adds a warning annotation and the job passes.
+- A name counts as missing when it is not set or its value is empty. Names are case-insensitive, as they are in GitHub. A name that is not a valid identifier is an error. A name in both the required and the optional list of the same kind counts as required.
+- The job outputs `ok` (`true` when nothing required is missing), `missing-required` and `missing-optional`, as comma-separated names such as `secrets.SONAR_TOKEN,vars.REGION`. They are set even when the job fails, so a later job with `if: always()` can use them, for example to skip a step when an optional secret is absent:
+  ```yaml
+  sonar:
+    needs: verify
+    if: always() && !contains(needs.verify.outputs.missing-optional, 'secrets.SONAR_TOKEN')
+  ```
+- Values are never printed, and the run summary shows a table of the names and their status.
+
+Things to know:
+- **`secrets: inherit` is required** for secrets. The workflow looks names up dynamically, so it cannot declare them, and a caller that passes none sees every secret as missing. The failure says so.
+- **`environment`** makes the job read that environment's secrets and variables, together with those of the repository and the organization. The job then follows the protection rules of the environment, so a required reviewer has to approve it. Without `environment`, no environment is used.
+- **Pull requests from forks** get no secrets, so required secrets fail there, with a hint. Guard the job when forks are expected: `if: github.event.pull_request.head.repo.fork != true`.
+- The inherited secrets are placed in the environment of one step of this workflow, which only reads their names. Pin a tag, as for every workflow here.
 
 ## PHP and PHPUnit versions
 
