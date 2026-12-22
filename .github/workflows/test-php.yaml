@@ -85,7 +85,7 @@ jobs:
         run: |
           PHP_VERSION="${{ inputs.php-version }}"
           
-          if [[ "$PHP_VERSION" == "8.5" ]]; then
+          if [[ "$PHP_VERSION" == "8.6" || "$PHP_VERSION" == "8.5" ]]; then
             echo "phpunit-version=12.5.4" >> $GITHUB_OUTPUT
           elif [[ "$PHP_VERSION" == "8.4" ]]; then
             echo "phpunit-version=11.5.27" >> $GITHUB_OUTPUT
