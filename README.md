@@ -19,7 +19,7 @@ jobs:
 | `coverage-codecov.yaml` | Downloads the `code-coverage` artifact and uploads it to Codecov, flagged with the PHP version. | `php-version`, `coverage-file` (both required) | `CODECOV_TOKEN` |
 | `quality-sonarcloud.yaml` | Runs a SonarCloud scan. The repository needs a `sonar-project.properties`. | None | `SONAR_TOKEN` |
 | `release-php.yaml` | Runs Release Please for a PHP repository: opens and updates the release pull request, and publishes the release when it is merged. | `branch` (required), `config` (default `release-please-config.json`) | None. Uses `GITHUB_TOKEN` with `contents` and `pull-requests` write |
-| `setup-mysql.yaml`, `setup-sql-server.yaml` | Start a database service (MySQL 8.0, SQL Server 2019) and install its client tools, in a job of their own. The service is not available to the other jobs of the caller, so tests use the `enable-*` inputs of `test-php.yaml` instead. | None | `SA_SQL_SERVER_PASSWORD` for SQL Server |
+| `setup-mysql.yaml`, `setup-sql-server.yaml` | Start a database service (MySQL 8.0, SQL Server 2019) and install its client tools, in a job of their own. The service is not available to the other jobs of the caller, so tests use the `enable-*` inputs of `test-php.yaml` instead. | None | `MYSQL_ROOT_PASSWORD` (MySQL) and `SA_SQL_SERVER_PASSWORD` (SQL Server), through `secrets: inherit` |
 
 A typical pipeline calls `test-php.yaml`, then `coverage-codecov.yaml` and `quality-sonarcloud.yaml` with `needs: test`, and `release-php.yaml` on the main branch:
 
