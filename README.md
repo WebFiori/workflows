@@ -1,0 +1,92 @@
+# WebFiori Workflows
+
+Reusable GitHub Actions workflows shared by the WebFiori repositories. A repository calls them from its own workflow with `uses:` and pins a tag of this repository.
+
+```yaml
+jobs:
+  test:
+    uses: WebFiori/workflows/.github/workflows/test-php.yaml@v1.2.8
+    with:
+      php-version: '8.5'
+      phpunit-config: 'tests/phpunit.xml'
+```
+
+## Workflows
+
+| Workflow | What it does | Inputs | Secrets |
+|----------|--------------|--------|---------|
+| `test-php.yaml` | Installs PHP and PHPUnit, runs the tests with coverage, and uploads the coverage report as the artifact `code-coverage`. | `php-version` (required), `phpunit-config` (default `tests/phpunit.xml`), `enable-mysql`, `enable-mssql`, `enable-redis` (default `false`) | See [Services and secrets](#services-and-secrets) |
+| `coverage-codecov.yaml` | Downloads the `code-coverage` artifact and uploads it to Codecov, flagged with the PHP version. | `php-version`, `coverage-file` (both required) | `CODECOV_TOKEN` |
+| `quality-sonarcloud.yaml` | Runs a SonarCloud scan. The repository needs a `sonar-project.properties`. | None | `SONAR_TOKEN` |
+| `release-php.yaml` | Runs Release Please for a PHP repository: opens and updates the release pull request, and publishes the release when it is merged. | `branch` (required), `config` (default `release-please-config.json`) | None. Uses `GITHUB_TOKEN` with `contents` and `pull-requests` write |
+| `setup-mysql.yaml`, `setup-sql-server.yaml` | Start a database service (MySQL 8.0, SQL Server 2019) and install its client tools, in a job of their own. The service is not available to the other jobs of the caller, so tests use the `enable-*` inputs of `test-php.yaml` instead. | None | `SA_SQL_SERVER_PASSWORD` for SQL Server |
+
+A typical pipeline calls `test-php.yaml`, then `coverage-codecov.yaml` and `quality-sonarcloud.yaml` with `needs: test`, and `release-php.yaml` on the main branch:
+
+```yaml
+jobs:
+  test:
+    uses: WebFiori/workflows/.github/workflows/test-php.yaml@v1.2.8
+    with:
+      php-version: '8.5'
+
+  code-coverage:
+    needs: test
+    uses: WebFiori/workflows/.github/workflows/coverage-codecov.yaml@v1.2.8
+    with:
+      php-version: '8.5'
+      coverage-file: 'php-8.5-coverage.xml'   # php-<php-version>-coverage.xml
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  code-quality:
+    needs: test
+    uses: WebFiori/workflows/.github/workflows/quality-sonarcloud.yaml@v1.2.8
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  release:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: [code-coverage, code-quality]
+    uses: WebFiori/workflows/.github/workflows/release-php.yaml@v1.2.8
+    with:
+      branch: 'main'
+```
+
+Only one PHP version of a repository should call `quality-sonarcloud.yaml` and `release-php.yaml`, or they run once per version.
+
+## PHP and PHPUnit versions
+
+`test-php.yaml` installs the PHPUnit version that matches the PHP version. A PHP version that is not in this table fails with `Unsupported PHP version`.
+
+| PHP | PHPUnit |
+|-----|---------|
+| 8.1, 8.2, 8.3 | 10.5.48 |
+| 8.4 | 11.5.27 |
+| 8.5, 8.6 | 12.5.4 |
+
+Coverage is collected with Xdebug, and the dependencies are installed with `composer install --prefer-source`.
+
+## Services and secrets
+
+`enable-mysql`, `enable-mssql` and `enable-redis` start the matching service container (`mysql:8.0`, SQL Server 2022, `redis:7`) next to the tests. Redis also installs `ext-redis`. The MSSQL option installs the ODBC driver and creates the database `testing_db`.
+
+`test-php.yaml` reads these secrets, and **does not declare them**: they reach the job only when the calling job passes `secrets: inherit`. Without it they are empty strings, which is fine for plain tests but breaks the services that need a password.
+
+`MYSQL_ROOT_PASSWORD`, `SA_SQL_SERVER_PASSWORD`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, `MS_TENANT_ID`, `MS_RFR_TOKEN`, `GH_CLIENT_ID`, `GH_CLIENT_SECRET`, `GH_RFR_TOKEN`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OTHER_SMTP_USERNAME_1`, `OTHER_SMTP_PASSWORD_1`, `OUTLOOK_TOKEN`, `GMAIL_TOKEN`.
+
+## Versions of this repository
+
+Callers pin a tag (`@v1.2.8`), so a change on `main` reaches no repository until it is tagged and the caller moves to the new tag. The actions these workflows use are pinned by major version, and Dependabot proposes updates weekly.
+
+To check a change before tagging, point a branch of a consumer at `@main` and open a pull request, then read the job logs: the log lists the version of every action that ran.
+
+## Adding a PHP version
+
+1. Add the version to the PHPUnit table in `test-php.yaml`. Use the newest PHPUnit that supports it, and check that the suite of a consumer passes on that PHP and PHPUnit.
+2. Test a consumer on a branch that calls `@main` (see above).
+3. Tag a new version, and bump the consumers.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
