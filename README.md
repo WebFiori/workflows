@@ -122,6 +122,12 @@ Callers pin a tag (`@v1.2.8`), so a change on `main` reaches no repository until
 
 To check a change before tagging, point a branch of a consumer at `@main` and open a pull request, then read the job logs: the log lists the version of every action that ran.
 
+## Runner image
+
+Every workflow runs on `ubuntu-26.04`, the current Ubuntu LTS, instead of `ubuntu-latest`, so a change of the runner image cannot break a build without a change in this repository. GitHub does not move pinned labels: when a new LTS arrives, or GitHub retires the image, update `runs-on` in every workflow and test a consumer on a branch, as described above. Dependabot does not update runner labels.
+
+The SQL Server steps (`enable-mssql`, `setup-sql-server.yaml`) still install the ODBC driver from the Ubuntu 22.04 package list. They have not been checked on 26.04.
+
 ## Adding a PHP version
 
 1. Add the version to the PHPUnit table in `test-php.yaml`. Use the newest PHPUnit that supports it, and check that the suite of a consumer passes on that PHP and PHPUnit.
